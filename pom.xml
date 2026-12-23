@@ -21,7 +21,7 @@
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <java.version>1.17</java.version>
-        <java.client.version>4.0.1</java.client.version>
+        <java.client.version>4.0.4</java.client.version>
         <junit.version>5.6.2</junit.version>
         <jackson.version>2.10.3</jackson.version>
     </properties>
@@ -73,8 +73,27 @@
         </dependency>
         <dependency>
             <groupId>org.mockito</groupId>
-            <artifactId>mockito-core</artifactId>
+            <artifactId>mockito-junit-jupiter</artifactId>
             <version>5.25.0</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.13.4</version> <!-- the version that junit-foundation brings along -->
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.platform</groupId>
+            <artifactId>junit-platform-launcher</artifactId>
+            <version>1.13.4</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- Reports the tests of the pipelines. Only active with -Djunit.jupiter.extensions.autodetection.enabled=true -->
+        <dependency>
+            <groupId>io.orangebeard</groupId>
+            <artifactId>junit5-listener</artifactId>
+            <version>3.0.3</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -90,6 +109,11 @@
                     <target>17</target>
                     <showDeprecation>true</showDeprecation>
                 </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.6.1</version>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

@@ -8,23 +8,28 @@ import java.util.UUID;
 
 import io.orangebeard.client.entity.StartV3TestRun;
 import io.orangebeard.client.entity.suite.StartSuite;
+import io.orangebeard.client.entity.test.TestStatus;
 import io.orangebeard.client.v3.OrangebeardAsyncV3Client;
 
-import org.junit.runner.RunWith;
-import org.junit.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.Test;
 import org.junit.runner.Description;
+import org.junit.runner.Result;
+import org.junit.runner.notification.Failure;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
-import org.mockito.junit.MockitoJUnitRunner;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-@RunWith(MockitoJUnitRunner.class)
+@ExtendWith(MockitoExtension.class)
 public class OrangebeardListenerTest {
     @Mock
     private OrangebeardAsyncV3Client orangebeardClient;
@@ -80,5 +85,57 @@ public class OrangebeardListenerTest {
         orangebeardListener.testSuiteStarted(suiteDescription);
 
         verify(orangebeardClient, times(1)).startSuite(any());
+    }
+
+    @Test
+    public void tests_with_the_same_name_in_different_classes_are_kept_apart() {
+        // classes can run at the same time
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        when(orangebeardClient.startTest(any())).thenReturn(first, second);
+        Description inA = Description.createTestDescription("ClassA", "works");
+        Description inB = Description.createTestDescription("ClassB", "works");
+
+        orangebeardListener.testStarted(inA);
+        orangebeardListener.testStarted(inB);
+        orangebeardListener.testFailure(new Failure(inA, new AssertionError("only A fails")));
+        orangebeardListener.testFinished(inA);
+        orangebeardListener.testFinished(inB);
+
+        verify(orangebeardClient, times(1)).finishTest(eq(first), argThat(finish -> finish.getStatus() == TestStatus.FAILED));
+        verify(orangebeardClient, times(1)).finishTest(eq(second), argThat(finish -> finish.getStatus() == TestStatus.PASSED));
+        verify(orangebeardClient, times(2)).finishTest(any(), any());
+    }
+
+    @Test
+    public void a_test_with_a_failed_assumption_is_skipped_and_not_passed() {
+        UUID test = UUID.randomUUID();
+        when(orangebeardClient.startTest(any())).thenReturn(test);
+        Description description = Description.createTestDescription("ClassA", "assumes");
+
+        orangebeardListener.testStarted(description);
+        orangebeardListener.testAssumptionFailure(new Failure(description, new AssertionError("not here")));
+        orangebeardListener.testFinished(description);
+
+        verify(orangebeardClient, times(1)).finishTest(eq(test), argThat(finish -> finish.getStatus() == TestStatus.SKIPPED));
+        verify(orangebeardClient, times(1)).finishTest(any(), any());
+    }
+
+    @Test
+    public void a_run_is_finished_once_and_not_used_after_that() {
+        UUID firstRun = UUID.randomUUID();
+        UUID secondRun = UUID.randomUUID();
+        when(orangebeardClient.startTestRun(any())).thenReturn(firstRun, secondRun);
+        Description run = Description.createSuiteDescription("Run");
+
+        orangebeardListener.testRunStarted(run);
+        orangebeardListener.testRunFinished(new Result());
+        orangebeardListener.onShutdown();
+        orangebeardListener.testRunStarted(run);
+        orangebeardListener.onShutdown();
+
+        verify(orangebeardClient, times(1)).finishTestRun(eq(firstRun), any());
+        verify(orangebeardClient, times(1)).finishTestRun(eq(secondRun), any());
+        verify(orangebeardClient, times(2)).finishTestRun(any(), any());
     }
 }
