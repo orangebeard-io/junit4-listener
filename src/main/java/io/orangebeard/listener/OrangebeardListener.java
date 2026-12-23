@@ -19,10 +19,10 @@ import org.junit.runner.Result;
 import org.junit.runner.notification.Failure;
 import org.junit.runner.notification.RunListener;
 import java.time.ZonedDateTime;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static io.orangebeard.client.entity.log.LogLevel.*;
 
@@ -31,9 +31,10 @@ public class OrangebeardListener extends RunListener implements ShutdownListener
     private final OrangebeardAsyncV3Client orangebeardClient;
     private final OrangebeardProperties properties;
 
-    private UUID testRunUUID;
-    private final Map<String, UUID> suites = new HashMap<>();
-    private final Map<String, UUID> tests = new HashMap<>();
+    private volatile UUID testRunUUID;
+    // Tests can run at the same time, so tests with the same name in different classes have to be kept apart
+    private final Map<String, UUID> suites = new ConcurrentHashMap<>();
+    private final Map<String, UUID> tests = new ConcurrentHashMap<>();
 
     /**
      * Public no-argument constructor, for use by the JUnitWatcher that uses the JUnit4 Listener.
@@ -58,7 +59,7 @@ public class OrangebeardListener extends RunListener implements ShutdownListener
     }
 
     @Override
-    public void testRunStarted(Description description) {
+    public synchronized void testRunStarted(Description description) {
         System.out.println("Starting run...");
         if (testRunUUID == null) {
             this.testRunUUID = orangebeardClient.startTestRun(new StartV3TestRun(properties.getTestSetName(), properties.getDescription(), properties.getAttributes()));
@@ -98,39 +99,37 @@ public class OrangebeardListener extends RunListener implements ShutdownListener
 
     @Override
     public void testFinished(Description description) {
-        String testName = description.getMethodName();
-        if (tests.containsKey(testName)) {
-            orangebeardClient.finishTest(tests.get(testName), new FinishTest(testRunUUID, TestStatus.PASSED, ZonedDateTime.now()));
-            tests.remove(testName);
+        UUID testId = tests.remove(description.getDisplayName());
+        if (testId != null) {
+            orangebeardClient.finishTest(testId, new FinishTest(testRunUUID, TestStatus.PASSED, ZonedDateTime.now()));
         }
     }
 
     @Override
     public void testFailure(Failure failure) {
-        String testName = failure.getDescription().getMethodName();
-        UUID itemId = tests.get(testName);
+        UUID itemId = tests.remove(failure.getDescription().getDisplayName());
 
         if (itemId != null) {
             orangebeardClient.log(new Log(testRunUUID, itemId, null, failure.getMessage(), ERROR, ZonedDateTime.now(), LogFormat.PLAIN_TEXT));
             orangebeardClient.log(new Log(testRunUUID, itemId, null, failure.getTrace(), DEBUG, ZonedDateTime.now(), LogFormat.PLAIN_TEXT));
             orangebeardClient.finishTest(itemId, new FinishTest(testRunUUID, TestStatus.FAILED, ZonedDateTime.now()));
-            tests.remove(testName);
         }
     }
 
     @Override
     public void testAssumptionFailure(Failure failure) {
-        String testName = failure.getDescription().getMethodName();
-        UUID itemId = tests.get(testName);
-        orangebeardClient.finishTest(itemId, new FinishTest(testRunUUID, TestStatus.SKIPPED, ZonedDateTime.now()));
-        orangebeardClient.log(new Log(testRunUUID, itemId, null, failure.getMessage(), INFO, ZonedDateTime.now(), LogFormat.PLAIN_TEXT));
+        UUID itemId = tests.remove(failure.getDescription().getDisplayName());
+        if (itemId != null) {
+            orangebeardClient.log(new Log(testRunUUID, itemId, null, failure.getMessage(), INFO, ZonedDateTime.now(), LogFormat.PLAIN_TEXT));
+            orangebeardClient.finishTest(itemId, new FinishTest(testRunUUID, TestStatus.SKIPPED, ZonedDateTime.now()));
+        }
     }
 
     @Override
     public void testIgnored(Description description) {
         UUID testId = startTest(description);
         orangebeardClient.finishTest(testId, new FinishTest(testRunUUID, TestStatus.SKIPPED, ZonedDateTime.now()));
-        tests.remove(getTestName(description));
+        tests.remove(description.getDisplayName());
     }
 
     @Override
@@ -138,17 +137,24 @@ public class OrangebeardListener extends RunListener implements ShutdownListener
         finishTestRun();
     }
 
-    private void finishTestRun() {
+    /** Called at the end of the run and at the end of the JVM: only the first call finishes the run. */
+    private synchronized void finishTestRun() {
+        if (testRunUUID == null) {
+            return;
+        }
         System.out.println("Finishing run: " + testRunUUID);
         tests.values().forEach(testUUID -> orangebeardClient.finishTest(testUUID, new FinishTest(testRunUUID, TestStatus.STOPPED, ZonedDateTime.now())));
         orangebeardClient.finishTestRun(testRunUUID, new FinishV3TestRun());
+        tests.clear();
+        suites.clear();
+        testRunUUID = null;
     }
 
     private UUID startTest(Description description) {
         String testName = getTestName(description);
         System.out.println("Test start: " + testName);
         UUID testId = orangebeardClient.startTest(new StartTest(testRunUUID, getSuiteUUID(description), testName, TestType.TEST, null, null, ZonedDateTime.now()));
-        tests.put(testName, testId);
+        tests.put(description.getDisplayName(), testId);
         return testId;
     }
 
